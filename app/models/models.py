@@ -36,7 +36,7 @@ class Task(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
-    category_rel = relationship("Category", backref="tasks", lazy="selectin")
+    category_rel = relationship("Category", backref="tasks", lazy="select")
 
 
 class Habit(Base):
@@ -53,7 +53,7 @@ class Habit(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     completions = relationship("HabitCompletion", backref="habit", cascade="all, delete-orphan", lazy="selectin")
-    category_rel = relationship("Category", backref="habits", lazy="selectin")
+    category_rel = relationship("Category", backref="habits", lazy="select")
 
 
 class HabitCompletion(Base):

@@ -11,11 +11,12 @@ from app.schemas.schema import HabitCreate, HabitResponse, HabitUpdate, HabitTog
 router = APIRouter(prefix="/habits", tags=["Habits"])
 
 
-def calculate_streaks(dates: Set[date]):
+def calculate_streaks(dates: Set[date], today: Optional[date] = None):
     if not dates:
         return 0, 0, False
 
-    today = date.today()
+    if today is None:
+        today = date.today()
     completed_today = today in dates
 
     # Current streak calculation
@@ -108,36 +109,25 @@ def toggle_habit_today(
 
     comp_date = target_date or date.today()
 
-    existing = db.query(HabitCompletion).filter(
-        HabitCompletion.habit_id == habit_id,
-        HabitCompletion.user_id == current_user.id,
-        HabitCompletion.completed_date == comp_date
-    ).first()
+    completions = list(habit.completions or [])
+    existing = next((c for c in completions if c.completed_date == comp_date), None)
+    dates = {c.completed_date for c in completions}
 
     if existing:
-        # Toggle off
         db.delete(existing)
-        db.commit()
-        db.refresh(habit)
-        completed = False
+        dates.discard(comp_date)
         msg = f"Habit '{habit.name}' unmarked for {comp_date}."
     else:
-        # Toggle on
         new_comp = HabitCompletion(
             habit_id=habit_id,
             user_id=current_user.id,
             completed_date=comp_date
         )
         db.add(new_comp)
-        db.commit()
-        db.refresh(habit)
-        completed = True
+        dates.add(comp_date)
         msg = f"Habit '{habit.name}' marked completed for {comp_date}!"
 
-    dates = {c.completed_date for c in habit.completions}
     c_streak, l_streak, c_today = calculate_streaks(dates)
-
-    # Persist current_streak to habit model as well
     habit.current_streak = c_streak
     db.commit()
 
