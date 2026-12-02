@@ -1,6 +1,24 @@
-from pydantic import BaseModel, Field, ConfigDict, field_validator, model_validator
-from datetime import datetime, date
+from pydantic import BaseModel, Field, ConfigDict, field_validator, field_serializer, model_validator
+from datetime import datetime, date, timezone
 from typing import Optional, List, Dict, Any
+
+
+def _normalize_utc_naive(value: Optional[datetime]) -> Optional[datetime]:
+    """Convert timezone-aware datetimes to naive UTC for consistent PostgreSQL storage."""
+    if value is None:
+        return None
+    if value.tzinfo is not None:
+        return value.astimezone(timezone.utc).replace(tzinfo=None)
+    return value
+
+
+def _serialize_utc_iso(value: Optional[datetime]) -> Optional[str]:
+    """Serialize naive/aware UTC datetimes with an explicit trailing 'Z'."""
+    if value is None:
+        return None
+    if value.tzinfo is not None:
+        value = value.astimezone(timezone.utc).replace(tzinfo=None)
+    return value.isoformat() + "Z"
 
 
 # --- Category Schemas ---
@@ -60,6 +78,11 @@ class TaskBase(BaseModel):
             raise ValueError("Title cannot be empty")
         return value.strip()
 
+    @field_validator("due_date")
+    @classmethod
+    def normalize_due_date(cls, value: Optional[datetime]) -> Optional[datetime]:
+        return _normalize_utc_naive(value)
+
 
 class TaskCreate(TaskBase):
     pass
@@ -70,6 +93,10 @@ class TaskResponse(TaskBase):
     created_at: datetime
     updated_at: datetime
     model_config = ConfigDict(from_attributes=True)
+
+    @field_serializer("due_date", "created_at", "updated_at")
+    def serialize_dt(self, value: Optional[datetime]) -> Optional[str]:
+        return _serialize_utc_iso(value)
 
 
 class TaskUpdate(BaseModel):
@@ -90,6 +117,11 @@ class TaskUpdate(BaseModel):
         if value is not None and (not value or not value.strip()):
             raise ValueError("Title cannot be empty or just whitespace.")
         return value.strip() if value else None
+
+    @field_validator("due_date")
+    @classmethod
+    def normalize_due_date(cls, value: Optional[datetime]) -> Optional[datetime]:
+        return _normalize_utc_naive(value)
 
 
 # --- Habit Schemas ---
@@ -207,6 +239,11 @@ class ReminderBase(BaseModel):
             raise ValueError("Reminder title cannot be empty")
         return value.strip()
 
+    @field_validator("due_time")
+    @classmethod
+    def normalize_due_time(cls, value: datetime) -> datetime:
+        return _normalize_utc_naive(value)
+
 
 class ReminderCreate(ReminderBase):
     pass
@@ -227,6 +264,11 @@ class ReminderUpdate(BaseModel):
             raise ValueError("Reminder title cannot be empty or just whitespace.")
         return value.strip() if value else None
 
+    @field_validator("due_time")
+    @classmethod
+    def normalize_due_time(cls, value: Optional[datetime]) -> Optional[datetime]:
+        return _normalize_utc_naive(value)
+
 
 class ReminderResponse(ReminderBase):
     id: int
@@ -234,6 +276,10 @@ class ReminderResponse(ReminderBase):
     created_at: datetime
     updated_at: datetime
     model_config = ConfigDict(from_attributes=True)
+
+    @field_serializer("due_time", "created_at", "updated_at")
+    def serialize_dt(self, value: Optional[datetime]) -> Optional[str]:
+        return _serialize_utc_iso(value)
 
 
 # --- User Schemas ---

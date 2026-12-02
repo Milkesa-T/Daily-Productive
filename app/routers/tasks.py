@@ -6,7 +6,7 @@ from app.core.database import get_db
 from app.core.webhook import trigger_n8n_webhook
 from app.models.models import Task, User
 from app.routers.auth import get_current_user
-from app.schemas.schema import TaskCreate, TaskResponse, TaskUpdate
+from app.schemas.schema import TaskCreate, TaskResponse, TaskUpdate, _serialize_utc_iso
 
 router = APIRouter(prefix="/tasks", tags=["Tasks"])
 
@@ -28,7 +28,7 @@ def create_task(
             "task_id": new_task.id,
             "title": new_task.title,
             "description": new_task.description,
-            "due_date": new_task.due_date.isoformat(),
+            "due_date": _serialize_utc_iso(new_task.due_date),
             "priority_level": new_task.priority_level,
         }
         background_tasks.add_task(trigger_n8n_webhook, payload)
@@ -84,7 +84,7 @@ def update_task(
             "task_id": db_task.id,
             "title": db_task.title,
             "description": db_task.description,
-            "due_date": db_task.due_date.isoformat(),
+            "due_date": _serialize_utc_iso(db_task.due_date),
             "priority_level": db_task.priority_level,
         }
         background_tasks.add_task(trigger_n8n_webhook, payload)
@@ -95,7 +95,7 @@ def update_task(
             "reminder_id": db_task.reminder_id,
             "title": db_task.title,
             "description": db_task.description,
-            "due_date": db_task.due_date.isoformat() if db_task.due_date else None,
+            "due_date": _serialize_utc_iso(db_task.due_date) if db_task.due_date else None,
             "priority_level": db_task.priority_level,
         }
         background_tasks.add_task(trigger_n8n_webhook, payload)

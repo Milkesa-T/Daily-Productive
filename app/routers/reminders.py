@@ -1,11 +1,11 @@
 from typing import List, Optional
-from fastapi import APIRouter, Depends, Query, status, BackgroundTasks
+from fastapi import APIRouter, Depends, Query, status, BackgroundTasks, HTTPException
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.webhook import trigger_n8n_webhook
 from app.models.models import Reminder, User
-from app.routers.auth import get_current_user
+from app.routers.auth import get_current_user, get_optional_current_user
 from app.schemas.schema import ReminderCreate, ReminderUpdate, ReminderResponse
 from app.core.exceptions import EntityNotFoundException
 
@@ -27,13 +27,18 @@ def create_reminder(
     db.commit()
     db.refresh(reminder)
 
+    due_iso = reminder.due_time.isoformat()
+    if not due_iso.endswith("Z"):
+        due_iso += "Z"
+
     payload = {
         "event": "reminder_created",
         "reminder_id": reminder.id,
         "title": reminder.title,
-        "description": reminder.description,
-        "due_time": reminder.due_time.isoformat(),
-        "recurrence": reminder.recurrence,
+        "description": reminder.description or "",
+        "due_time": due_iso,
+        "due_date": due_iso,
+        "recurrence": reminder.recurrence or "none",
         "is_active": reminder.is_active,
     }
     background_tasks.add_task(trigger_n8n_webhook, payload)
@@ -73,16 +78,25 @@ def update_reminder(
     reminder_in: ReminderUpdate,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: Optional[User] = Depends(get_optional_current_user),
 ):
-    reminder = db.query(Reminder).filter(
-        Reminder.id == reminder_id,
-        Reminder.user_id == current_user.id
-    ).first()
+    update_data = reminder_in.model_dump(exclude_unset=True)
+
+    if current_user:
+        reminder = db.query(Reminder).filter(
+            Reminder.id == reminder_id,
+            Reminder.user_id == current_user.id
+        ).first()
+    else:
+        # Service / webhook callback (e.g. n8n saving gcal_event_id back to FastAPI)
+        if list(update_data.keys()) == ["gcal_event_id"]:
+            reminder = db.query(Reminder).filter(Reminder.id == reminder_id).first()
+        else:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
+
     if not reminder:
         raise EntityNotFoundException(entity_name="Reminder", entity_id=reminder_id)
 
-    update_data = reminder_in.model_dump(exclude_unset=True)
     for key, value in update_data.items():
         setattr(reminder, key, value)
 
@@ -90,14 +104,19 @@ def update_reminder(
     db.refresh(reminder)
 
     if any(k in update_data for k in ["title", "description", "due_time", "recurrence", "is_active"]):
+        due_iso = reminder.due_time.isoformat()
+        if not due_iso.endswith("Z"):
+            due_iso += "Z"
+
         payload = {
             "event": "reminder_updated",
             "reminder_id": reminder.id,
             "gcal_event_id": reminder.gcal_event_id,
             "title": reminder.title,
-            "description": reminder.description,
-            "due_time": reminder.due_time.isoformat(),
-            "recurrence": reminder.recurrence,
+            "description": reminder.description or "",
+            "due_time": due_iso,
+            "due_date": due_iso,
+            "recurrence": reminder.recurrence or "none",
             "is_active": reminder.is_active,
         }
         background_tasks.add_task(trigger_n8n_webhook, payload)
