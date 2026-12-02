@@ -11,6 +11,13 @@ import {
   deleteReminder,
   ReminderItem,
 } from "@/lib/api";
+import {
+  defaultLocalInputValue,
+  formatLocalDateTime,
+  getLocalTimezoneLabel,
+  localInputToUtcIso,
+  toLocalInputValue,
+} from "@/lib/datetime";
 
 // ─── Recurrence Labels & Badges ─────────────────────────────────────────────
 const RECURRENCE_LABELS: Record<string, { label: string; icon: string; style: string }> = {
@@ -31,28 +38,9 @@ function RecurrencePill({ recurrence }: { recurrence?: string }) {
   );
 }
 
-// ─── Due Date Helper (Strict GMT) ──────────────────────────────────────────
+// ─── Due Date Helper (Local Wall-Clock <-> UTC Sync) ─────────────────────────
 function formatDueTime(isoString: string): { formatted: string; isPast: boolean } {
-  const cleanIso = isoString.endsWith("Z") ? isoString : `${isoString}Z`;
-  const date = new Date(cleanIso);
-  const now = new Date();
-  const isPast = date.getTime() < now.getTime();
-
-  // Strict GMT formatting (matches exact inputted time with zero offset shifting)
-  const year = date.getUTCFullYear();
-  const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-  const month = monthNames[date.getUTCMonth()];
-  const day = date.getUTCDate();
-  const weekday = dayNames[date.getUTCDay()];
-
-  let hours = date.getUTCHours();
-  const minutes = date.getUTCMinutes().toString().padStart(2, "0");
-  const ampm = hours >= 12 ? "PM" : "AM";
-  hours = hours % 12 || 12;
-
-  const formatted = `${weekday}, ${month} ${day}, ${year} at ${hours}:${minutes} ${ampm} GMT`;
-
+  const { formatted, isPast } = formatLocalDateTime(isoString);
   return { formatted, isPast };
 }
 
@@ -73,11 +61,11 @@ function ReminderModal({ reminder, onClose, onSave }: ReminderModalProps) {
   const isEditing = !!reminder;
   const [title, setTitle] = useState(reminder?.title ?? "");
   const [description, setDescription] = useState(reminder?.description ?? "");
-  
-  // Format to YYYY-MM-DDTHH:mm directly in GMT (zero local offset shifting)
+
+  // Always edit in user's local time so what you set matches Google Calendar & phone
   const defaultDue = reminder?.due_time
-    ? reminder.due_time.replace("Z", "").slice(0, 16)
-    : new Date(Date.now() + 3600000).toISOString().slice(0, 16);
+    ? toLocalInputValue(reminder.due_time)
+    : defaultLocalInputValue(60);
 
   const [dueTime, setDueTime] = useState(defaultDue);
   const [recurrence, setRecurrence] = useState(reminder?.recurrence ?? "none");
@@ -96,8 +84,8 @@ function ReminderModal({ reminder, onClose, onSave }: ReminderModalProps) {
       return;
     }
 
-    // Strict GMT ISO string with zero timezone additions/subtractions
-    const gmtIso = dueTime.length === 16 ? `${dueTime}:00Z` : (dueTime.endsWith("Z") ? dueTime : `${dueTime}Z`);
+    // Convert user's local datetime-local input to exact UTC ISO for backend & Google Calendar
+    const utcIso = localInputToUtcIso(dueTime);
 
     setSubmitting(true);
     setError(null);
@@ -105,7 +93,7 @@ function ReminderModal({ reminder, onClose, onSave }: ReminderModalProps) {
       await onSave({
         title: title.trim(),
         description: description.trim() || undefined,
-        due_time: gmtIso,
+        due_time: utcIso,
         recurrence,
         is_active: isActive,
       });
@@ -167,7 +155,7 @@ function ReminderModal({ reminder, onClose, onSave }: ReminderModalProps) {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1.5 block">
-                Due Date & Time (GMT) <span className="text-red-400">*</span>
+                Due Date & Time ({getLocalTimezoneLabel()}) <span className="text-red-400">*</span>
               </label>
               <input
                 type="datetime-local"
@@ -177,7 +165,7 @@ function ReminderModal({ reminder, onClose, onSave }: ReminderModalProps) {
                 className="w-full px-3.5 py-2 rounded-xl bg-zinc-800 border border-zinc-700 text-sm text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
               <p className="text-[11px] text-zinc-500 mt-1">
-                Held exactly as set in GMT.
+                Matches your device clock &amp; Google Calendar.
               </p>
             </div>
 
@@ -248,9 +236,9 @@ export default function RemindersPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingReminder, setEditingReminder] = useState<ReminderItem | null>(null);
 
-  const loadReminders = useCallback(async () => {
+  const loadReminders = useCallback(async (silent = false) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       setError(null);
       const data = await fetchReminders();
       setReminders(data);
@@ -260,9 +248,11 @@ export default function RemindersPage() {
         router.push("/login");
         return;
       }
-      setError(err?.message || "Failed to load reminders.");
+      if (!silent) {
+        setError(err?.message || "Failed to load reminders.");
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [router]);
 
@@ -272,36 +262,55 @@ export default function RemindersPage() {
       router.push("/login");
       return;
     }
-    loadReminders();
+    loadReminders(false);
   }, [router, loadReminders]);
 
-  // Handlers
+  // Handlers (optimistic + silent background sync -> zero page reload flash)
   const handleCreate = async (data: any) => {
-    await createReminder(data);
-    await loadReminders();
+    const created = await createReminder(data);
+    setReminders((prev) =>
+      [...prev, created].sort((a, b) => a.due_time.localeCompare(b.due_time))
+    );
+    // Silently refresh after webhook callback has a chance to write gcal_event_id
+    setTimeout(() => {
+      loadReminders(true);
+    }, 1800);
   };
 
   const handleUpdate = async (data: any) => {
     if (!editingReminder) return;
-    await updateReminder(editingReminder.id, data);
-    await loadReminders();
+    const updated = await updateReminder(editingReminder.id, data);
+    setReminders((prev) =>
+      prev
+        .map((r) => (r.id === updated.id ? updated : r))
+        .sort((a, b) => a.due_time.localeCompare(b.due_time))
+    );
   };
 
   const handleToggleActive = async (reminder: ReminderItem) => {
+    const nextActive = !reminder.is_active;
+    setReminders((prev) =>
+      prev.map((r) => (r.id === reminder.id ? { ...r, is_active: nextActive } : r))
+    );
     try {
-      await updateReminder(reminder.id, { is_active: !reminder.is_active });
-      await loadReminders();
+      const updated = await updateReminder(reminder.id, { is_active: nextActive });
+      setReminders((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
     } catch (err: any) {
+      setReminders((prev) =>
+        prev.map((r) => (r.id === reminder.id ? { ...r, is_active: reminder.is_active } : r))
+      );
       alert(err.message || "Failed to toggle reminder status");
     }
   };
 
   const handleDelete = async (id: number) => {
     if (!confirm("Are you sure you want to delete this reminder? If synced, its Google Calendar event will also be removed.")) return;
+    const snapshot = reminders;
+    setReminders((prev) => prev.filter((r) => r.id !== id));
     try {
       await deleteReminder(id);
-      await loadReminders();
     } catch (err: any) {
+      setReminders(snapshot);
       alert(err.message || "Failed to delete reminder");
     }
   };
@@ -428,7 +437,7 @@ export default function RemindersPage() {
             <div className="bg-zinc-900 border border-red-800 rounded-2xl p-8 text-center max-w-sm mx-auto space-y-4">
               <p className="text-red-400 text-sm">{error}</p>
               <button
-                onClick={loadReminders}
+                onClick={() => loadReminders(false)}
                 className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white transition"
               >
                 Retry

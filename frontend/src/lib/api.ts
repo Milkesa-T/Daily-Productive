@@ -308,11 +308,13 @@ export async function deleteGoal(id: number): Promise<void> {
 export interface DashboardTaskItem {
   id: number;
   title: string;
+  description?: string | null;
   priority_level: string;
   due_date?: string | null;
   is_completed: boolean;
   is_overdue: boolean;
   goal_id?: number | null;
+  goal_title?: string | null;
   category_id?: number | null;
 }
 
@@ -341,7 +343,9 @@ export interface DashboardSummary {
     total_today: number;
     completed_today: number;
     overdue_count: number;
+    total_all?: number;
     items: DashboardTaskItem[];
+    all_items?: DashboardTaskItem[];
   };
   habits: {
     total_habits: number;
@@ -353,7 +357,8 @@ export interface DashboardSummary {
 }
 
 export async function fetchDashboardSummary(): Promise<DashboardSummary> {
-  const res = await fetch(`${API_URL}/dashboard/summary`, {
+  const tzOffset = typeof window !== "undefined" ? new Date().getTimezoneOffset() : 0;
+  const res = await fetch(`${API_URL}/dashboard/summary?tz_offset=${tzOffset}`, {
     headers: getAuthHeaders(),
   });
   return handleResponse<DashboardSummary>(res, "Failed to fetch dashboard summary");
