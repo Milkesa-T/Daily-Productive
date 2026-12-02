@@ -231,9 +231,9 @@ export default function GoalsPage() {
   const [newTaskTitles, setNewTaskTitles] = useState<Record<number, string>>({});
   const [addingTaskForGoal, setAddingTaskForGoal] = useState<number | null>(null);
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (silent = false) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       setError(null);
       const [fetchedGoals, fetchedTasks] = await Promise.all([
         fetchGoals(),
@@ -242,17 +242,21 @@ export default function GoalsPage() {
       setGoals(fetchedGoals);
       setTasks(fetchedTasks);
 
-      // Auto-expand all goals by default for great mobile UX
-      setExpandedGoals(new Set(fetchedGoals.map((g) => g.id)));
+      // Auto-expand all goals only on initial load
+      if (!silent) {
+        setExpandedGoals(new Set(fetchedGoals.map((g) => g.id)));
+      }
     } catch (err: any) {
       if (err?.message?.includes("Session expired") || err?.message?.includes("credentials")) {
         removeToken();
         router.push("/login");
         return;
       }
-      setError(err?.message || "Failed to load goals. Please refresh.");
+      if (!silent) {
+        setError(err?.message || "Failed to load goals. Please refresh.");
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [router]);
 
@@ -262,7 +266,7 @@ export default function GoalsPage() {
       router.push("/login");
       return;
     }
-    loadData();
+    loadData(false);
   }, [router, loadData]);
 
   const toggleExpand = (goalId: number) => {
@@ -285,8 +289,9 @@ export default function GoalsPage() {
     start_date?: string;
     target_date?: string;
   }) => {
-    await createGoal(data);
-    await loadData();
+    const created = await createGoal(data);
+    setGoals((prev) => [...prev, created]);
+    setExpandedGoals((prev) => new Set(prev).add(created.id));
   };
 
   const handleUpdateGoal = async (data: {
@@ -296,27 +301,56 @@ export default function GoalsPage() {
     target_date?: string;
   }) => {
     if (!editingGoal) return;
-    await updateGoal(editingGoal.id, data);
-    await loadData();
+    const updated = await updateGoal(editingGoal.id, data);
+    setGoals((prev) => prev.map((g) => (g.id === updated.id ? updated : g)));
   };
 
   const handleDeleteGoal = async (id: number) => {
     if (!confirm("Are you sure you want to delete this goal? Linked tasks will not be deleted, but will become unassigned.")) return;
+    const prevGoals = goals;
+    setGoals((prev) => prev.filter((g) => g.id !== id));
+    setTasks((prev) => prev.map((t) => (t.goal_id === id ? { ...t, goal_id: null } : t)));
     try {
       await deleteGoal(id);
-      await loadData();
     } catch (err: any) {
+      setGoals(prevGoals);
+      loadData(true);
       alert(err.message || "Failed to delete goal");
     }
   };
 
-  // ── Task Linkage Handlers ───────────────────────────────────────────────────
+  // ── Task Linkage Handlers (Optimistic) ──────────────────────────────────────
+
+  const recalculateGoalProgress = (nextTasks: TaskItem[]) => {
+    setGoals((prevGoals) =>
+      prevGoals.map((g) => {
+        const gTasks = nextTasks.filter((t) => t.goal_id === g.id);
+        const total = gTasks.length;
+        const completed = gTasks.filter((t) => t.is_completed).length;
+        const progress = total > 0 ? Math.round((completed / total) * 1000) / 10 : 0;
+        return {
+          ...g,
+          total_tasks: total,
+          completed_tasks: completed,
+          progress_percentage: progress,
+        };
+      })
+    );
+  };
 
   const handleToggleTask = async (task: TaskItem) => {
+    const nextCompleted = !task.is_completed;
+    const prevTasks = tasks;
+    const nextTasks = tasks.map((t) =>
+      t.id === task.id ? { ...t, is_completed: nextCompleted } : t
+    );
+    setTasks(nextTasks);
+    recalculateGoalProgress(nextTasks);
     try {
-      await updateTask(task.id, { is_completed: !task.is_completed });
-      await loadData(); // Reloads both tasks and recalculated goal progress
+      await updateTask(task.id, { is_completed: nextCompleted });
     } catch {
+      setTasks(prevTasks);
+      recalculateGoalProgress(prevTasks);
       alert("Failed to update task status");
     }
   };
@@ -327,13 +361,15 @@ export default function GoalsPage() {
 
     setAddingTaskForGoal(goalId);
     try {
-      await createTask({
+      const created = await createTask({
         title,
         priority_level: "medium",
         goal_id: goalId,
       });
       setNewTaskTitles((prev) => ({ ...prev, [goalId]: "" }));
-      await loadData();
+      const nextTasks = [...tasks, created];
+      setTasks(nextTasks);
+      recalculateGoalProgress(nextTasks);
     } catch {
       alert("Failed to add task to goal");
     } finally {
@@ -342,17 +378,24 @@ export default function GoalsPage() {
   };
 
   const handleUnlinkTask = async (taskId: number) => {
+    const prevTasks = tasks;
+    const nextTasks = tasks.map((t) =>
+      t.id === taskId ? { ...t, goal_id: null } : t
+    );
+    setTasks(nextTasks);
+    recalculateGoalProgress(nextTasks);
     try {
       await updateTask(taskId, { goal_id: null });
-      await loadData();
     } catch {
+      setTasks(prevTasks);
+      recalculateGoalProgress(prevTasks);
       alert("Failed to unlink task");
     }
   };
 
   // ── Loading & Error States ──────────────────────────────────────────────────
 
-  if (loading) {
+  if (loading && goals.length === 0) {
     return (
       <div className="min-h-screen bg-zinc-950 flex items-center justify-center">
         <div className="text-center space-y-4">
@@ -370,7 +413,7 @@ export default function GoalsPage() {
           <p className="text-red-400 text-sm">{error}</p>
           <div className="flex gap-3 justify-center">
             <button
-              onClick={loadData}
+              onClick={() => loadData(false)}
               className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-sm font-semibold transition text-white"
             >
               Retry

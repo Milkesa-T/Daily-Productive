@@ -381,9 +381,9 @@ export default function JournalPage() {
   const [composeOpen, setComposeOpen] = useState(false);
   const [selectedEntryId, setSelectedEntryId] = useState<number | null>(null);
 
-  const loadEntries = useCallback(async () => {
+  const loadEntries = useCallback(async (silent = false) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       setError(null);
       const data = await fetchJournals();
       setEntries(data);
@@ -393,9 +393,11 @@ export default function JournalPage() {
         router.push("/login");
         return;
       }
-      setError(err?.message || "Failed to load journal entries.");
+      if (!silent) {
+        setError(err?.message || "Failed to load journal entries.");
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [router]);
 
@@ -405,7 +407,7 @@ export default function JournalPage() {
       router.push("/login");
       return;
     }
-    loadEntries();
+    loadEntries(false);
   }, [router, loadEntries]);
 
   // Handle semantic search
@@ -441,7 +443,7 @@ export default function JournalPage() {
       {composeOpen && (
         <ComposeModal
           onClose={() => setComposeOpen(false)}
-          onCreated={loadEntries}
+          onCreated={() => loadEntries(true)}
         />
       )}
 
@@ -449,8 +451,8 @@ export default function JournalPage() {
         <EntryDetailModal
           entryId={selectedEntryId}
           onClose={() => setSelectedEntryId(null)}
-          onUpdated={loadEntries}
-          onDeleted={loadEntries}
+          onUpdated={() => loadEntries(true)}
+          onDeleted={() => loadEntries(true)}
         />
       )}
 
@@ -603,7 +605,7 @@ export default function JournalPage() {
                 <div className="bg-zinc-900 border border-red-800 rounded-2xl p-8 text-center max-w-sm mx-auto space-y-4">
                   <p className="text-red-400 text-sm">{error}</p>
                   <button
-                    onClick={loadEntries}
+                    onClick={() => loadEntries(false)}
                     className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white transition"
                   >
                     Retry

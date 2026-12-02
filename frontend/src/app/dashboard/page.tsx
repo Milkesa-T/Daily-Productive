@@ -8,13 +8,20 @@ import {
   fetchDashboardSummary,
   toggleHabitToday,
   fetchHabitHistory,
+  createTask,
   updateTask,
+  deleteTask,
   createHabit,
   deleteHabit,
   DashboardSummary,
   DashboardTaskItem,
   DashboardHabitItem,
 } from "@/lib/api";
+import {
+  formatShortLocalDateTime,
+  localInputToUtcIso,
+  toLocalInputValue,
+} from "@/lib/datetime";
 
 // ─── Priority pill helper ────────────────────────────────────────────────────
 const PRIORITY_STYLES: Record<string, string> = {
@@ -60,27 +67,43 @@ function StatCard({
 // ─── Inline Task Edit Modal ───────────────────────────────────────────────────
 function TaskEditModal({
   task,
+  goals,
   onClose,
   onSave,
 }: {
   task: DashboardTaskItem;
+  goals: { id: number; title: string }[];
   onClose: () => void;
-  onSave: (id: number, data: { title: string; due_date?: string; priority_level: string }) => Promise<void>;
+  onSave: (
+    id: number,
+    data: {
+      title: string;
+      description?: string;
+      due_date?: string | null;
+      priority_level: string;
+      goal_id?: number | null;
+    }
+  ) => Promise<void>;
 }) {
   const [title, setTitle] = useState(task.title);
+  const [description, setDescription] = useState(task.description ?? "");
   const [dueDate, setDueDate] = useState(
-    task.due_date ? task.due_date.slice(0, 16) : ""
+    task.due_date ? toLocalInputValue(task.due_date) : ""
   );
   const [priority, setPriority] = useState(task.priority_level ?? "medium");
+  const [goalId, setGoalId] = useState<string>(task.goal_id ? String(task.goal_id) : "");
   const [saving, setSaving] = useState(false);
 
   const handleSave = async () => {
+    if (!title.trim()) return;
     setSaving(true);
     try {
       await onSave(task.id, {
         title: title.trim(),
-        due_date: dueDate ? new Date(dueDate).toISOString() : undefined,
+        description: description.trim() || undefined,
+        due_date: dueDate ? localInputToUtcIso(dueDate) : null,
         priority_level: priority,
+        goal_id: goalId ? Number(goalId) : null,
       });
       onClose();
     } catch {
@@ -107,7 +130,17 @@ function TaskEditModal({
           </div>
 
           <div>
-            <label className="text-xs text-zinc-400 mb-1 block">Due Date</label>
+            <label className="text-xs text-zinc-400 mb-1 block">Description (Optional)</label>
+            <textarea
+              rows={2}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg bg-zinc-800 border border-zinc-700 text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 resize-none"
+            />
+          </div>
+
+          <div>
+            <label className="text-xs text-zinc-400 mb-1 block">Due Date & Time (Optional)</label>
             <input
               type="datetime-local"
               value={dueDate}
@@ -116,17 +149,35 @@ function TaskEditModal({
             />
           </div>
 
-          <div>
-            <label className="text-xs text-zinc-400 mb-1 block">Priority</label>
-            <select
-              value={priority}
-              onChange={(e) => setPriority(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg bg-zinc-800 border border-zinc-700 text-sm text-zinc-300 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            >
-              <option value="high">High</option>
-              <option value="medium">Medium</option>
-              <option value="low">Low</option>
-            </select>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs text-zinc-400 mb-1 block">Priority</label>
+              <select
+                value={priority}
+                onChange={(e) => setPriority(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg bg-zinc-800 border border-zinc-700 text-sm text-zinc-300 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              >
+                <option value="high">High</option>
+                <option value="medium">Medium</option>
+                <option value="low">Low</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="text-xs text-zinc-400 mb-1 block">Goal Link</label>
+              <select
+                value={goalId}
+                onChange={(e) => setGoalId(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg bg-zinc-800 border border-zinc-700 text-sm text-zinc-300 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              >
+                <option value="">Standalone (None)</option>
+                {goals.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.title}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
         </div>
 
@@ -190,7 +241,7 @@ function HabitHistoryModal({
                 className="flex items-center gap-2 text-sm text-zinc-300 bg-zinc-800/60 rounded-lg px-3 py-2"
               >
                 <span className="text-green-400">✓</span>
-                {new Date(d).toLocaleDateString(undefined, {
+                {new Date(`${d}T12:00:00`).toLocaleDateString(undefined, {
                   weekday: "short",
                   year: "numeric",
                   month: "short",
@@ -212,9 +263,20 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  // Task view tab: 'focus' (today + overdue) | 'all' (all standalone & goal tasks)
+  const [taskTab, setTaskTab] = useState<"focus" | "all">("focus");
+
   // Modal states
   const [editingTask, setEditingTask] = useState<DashboardTaskItem | null>(null);
   const [historyHabit, setHistoryHabit] = useState<DashboardHabitItem | null>(null);
+
+  // Create standalone/goal task form
+  const [taskTitle, setTaskTitle] = useState("");
+  const [taskDescription, setTaskDescription] = useState("");
+  const [taskDueDate, setTaskDueDate] = useState("");
+  const [taskPriority, setTaskPriority] = useState("medium");
+  const [taskGoalId, setTaskGoalId] = useState("");
+  const [creatingTask, setCreatingTask] = useState(false);
 
   // Create habit form
   const [habitName, setHabitName] = useState("");
@@ -225,9 +287,9 @@ export default function DashboardPage() {
   // Toggling states
   const [togglingHabits, setTogglingHabits] = useState<Set<number>>(new Set());
 
-  const loadDashboard = useCallback(async () => {
+  const loadDashboard = useCallback(async (silent = false) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       setError(null);
       const data = await fetchDashboardSummary();
       setSummary(data);
@@ -237,10 +299,12 @@ export default function DashboardPage() {
         router.push("/login");
         return;
       }
-      setError(err?.message || "Failed to load dashboard. Please refresh.");
+      if (!silent) {
+        setError(err?.message || "Failed to load dashboard. Please refresh.");
+      }
       console.error(err);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [router]);
 
@@ -250,34 +314,169 @@ export default function DashboardPage() {
       router.push("/login");
       return;
     }
-    loadDashboard();
+    loadDashboard(false);
   }, [router, loadDashboard]);
 
-  // ── Handlers ────────────────────────────────────────────────────────────────
+  // ── Optimistic Task Handlers (0ms UI feedback) ──────────────────────────────
 
   const handleToggleTask = async (task: DashboardTaskItem) => {
+    if (!summary) return;
+    const nextCompleted = !task.is_completed;
+    const prevSummary = summary;
+
+    const patchItem = (item: DashboardTaskItem): DashboardTaskItem =>
+      item.id === task.id ? { ...item, is_completed: nextCompleted } : item;
+
+    const nextItems = summary.tasks.items.map(patchItem);
+    const nextAllItems = (summary.tasks.all_items ?? summary.tasks.items).map(patchItem);
+    const wasFocusToday = summary.tasks.items.some((t) => t.id === task.id && !t.is_overdue);
+    const completedDelta = wasFocusToday ? (nextCompleted ? 1 : -1) : 0;
+    const overdueDelta = task.is_overdue ? (nextCompleted ? -1 : 1) : 0;
+
+    setSummary({
+      ...summary,
+      tasks: {
+        ...summary.tasks,
+        completed_today: Math.max(0, summary.tasks.completed_today + completedDelta),
+        overdue_count: Math.max(0, summary.tasks.overdue_count + overdueDelta),
+        items: nextItems,
+        all_items: nextAllItems,
+      },
+    });
+
     try {
-      await updateTask(task.id, { is_completed: !task.is_completed });
-      await loadDashboard();
+      await updateTask(task.id, { is_completed: nextCompleted });
+      loadDashboard(true);
     } catch {
+      setSummary(prevSummary);
       alert("Failed to update task");
     }
   };
 
   const handleSaveTask = async (
     id: number,
-    data: { title: string; due_date?: string; priority_level: string }
+    data: {
+      title: string;
+      description?: string;
+      due_date?: string | null;
+      priority_level: string;
+      goal_id?: number | null;
+    }
   ) => {
     await updateTask(id, data);
-    await loadDashboard();
+    await loadDashboard(true);
   };
 
-  const handleToggleHabit = async (habitId: number) => {
-    setTogglingHabits((prev) => new Set(prev).add(habitId));
+  const handleDeleteTask = async (id: number) => {
+    if (!summary || !confirm("Delete this task?")) return;
+    const prevSummary = summary;
+    setSummary({
+      ...summary,
+      tasks: {
+        ...summary.tasks,
+        items: summary.tasks.items.filter((t) => t.id !== id),
+        all_items: (summary.tasks.all_items ?? []).filter((t) => t.id !== id),
+      },
+    });
     try {
-      await toggleHabitToday(habitId);
-      await loadDashboard();
+      await deleteTask(id);
+      loadDashboard(true);
     } catch {
+      setSummary(prevSummary);
+      alert("Failed to delete task");
+    }
+  };
+
+  const handleCreateTask = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!taskTitle.trim()) return;
+    setCreatingTask(true);
+    try {
+      const utcDue = taskDueDate ? localInputToUtcIso(taskDueDate) : undefined;
+      await createTask({
+        title: taskTitle.trim(),
+        description: taskDescription.trim() || undefined,
+        due_date: utcDue,
+        priority_level: taskPriority,
+        goal_id: taskGoalId ? Number(taskGoalId) : null,
+      });
+      setTaskTitle("");
+      setTaskDescription("");
+      setTaskDueDate("");
+      setTaskPriority("medium");
+      setTaskGoalId("");
+      await loadDashboard(true);
+      // If created without a due date, switch to All Tasks so user sees it right away
+      if (!utcDue) {
+        setTaskTab("all");
+      }
+    } catch {
+      alert("Failed to create task");
+    } finally {
+      setCreatingTask(false);
+    }
+  };
+
+  // ── Optimistic Habit Handlers ───────────────────────────────────────────────
+
+  const handleToggleHabit = async (habitId: number) => {
+    if (!summary) return;
+    const prevSummary = summary;
+    const targetHabit = summary.habits.items.find((h) => h.id === habitId);
+    if (!targetHabit) return;
+
+    const nextDone = !targetHabit.completed_today;
+    const streakGuess = nextDone
+      ? targetHabit.current_streak + 1
+      : Math.max(0, targetHabit.current_streak - 1);
+
+    setTogglingHabits((prev) => new Set(prev).add(habitId));
+    setSummary({
+      ...summary,
+      habits: {
+        ...summary.habits,
+        completed_today: Math.max(
+          0,
+          summary.habits.completed_today + (nextDone ? 1 : -1)
+        ),
+        items: summary.habits.items.map((h) =>
+          h.id === habitId
+            ? {
+                ...h,
+                completed_today: nextDone,
+                current_streak: streakGuess,
+                longest_streak: Math.max(h.longest_streak, streakGuess),
+              }
+            : h
+        ),
+      },
+    });
+
+    try {
+      const res = await toggleHabitToday(habitId);
+      setSummary((cur) => {
+        if (!cur) return cur;
+        const nextItems = cur.habits.items.map((h) =>
+          h.id === habitId
+            ? {
+                ...h,
+                completed_today: res.completed_today,
+                current_streak: res.current_streak,
+                longest_streak: res.longest_streak,
+              }
+            : h
+        );
+        return {
+          ...cur,
+          habits: {
+            ...cur.habits,
+            completed_today: nextItems.filter((h) => h.completed_today).length,
+            items: nextItems,
+          },
+        };
+      });
+    } catch {
+      setSummary(prevSummary);
       alert("Failed to toggle habit");
     } finally {
       setTogglingHabits((prev) => {
@@ -289,11 +488,21 @@ export default function DashboardPage() {
   };
 
   const handleDeleteHabit = async (id: number) => {
-    if (!confirm("Delete this habit?")) return;
+    if (!summary || !confirm("Delete this habit?")) return;
+    const prevSummary = summary;
+    const nextItems = summary.habits.items.filter((h) => h.id !== id);
+    setSummary({
+      ...summary,
+      habits: {
+        total_habits: nextItems.length,
+        completed_today: nextItems.filter((h) => h.completed_today).length,
+        items: nextItems,
+      },
+    });
     try {
       await deleteHabit(id);
-      await loadDashboard();
     } catch {
+      setSummary(prevSummary);
       alert("Failed to delete habit");
     }
   };
@@ -310,7 +519,7 @@ export default function DashboardPage() {
       });
       setHabitName("");
       setHabitTarget(1);
-      await loadDashboard();
+      await loadDashboard(true);
     } catch {
       alert("Failed to create habit");
     } finally {
@@ -318,9 +527,9 @@ export default function DashboardPage() {
     }
   };
 
-  // ── Loading / Error states ───────────────────────────────────────────────────
+  // ── Initial Loading / Error states ──────────────────────────────────────────
 
-  if (loading) {
+  if (loading && !summary) {
     return (
       <div className="min-h-screen bg-zinc-950 flex items-center justify-center">
         <div className="text-center space-y-4">
@@ -338,7 +547,7 @@ export default function DashboardPage() {
           <p className="text-red-400 text-sm">{error ?? "No data available."}</p>
           <div className="flex gap-3 justify-center">
             <button
-              onClick={loadDashboard}
+              onClick={() => loadDashboard(false)}
               className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-sm font-semibold transition"
             >
               Retry
@@ -359,6 +568,8 @@ export default function DashboardPage() {
   }
 
   const { tasks, habits, goals, weekly_completion_rate } = summary;
+  const allTaskItems = tasks.all_items ?? tasks.items;
+  const visibleTasks = taskTab === "focus" ? tasks.items : allTaskItems;
 
   return (
     <>
@@ -366,6 +577,7 @@ export default function DashboardPage() {
       {editingTask && (
         <TaskEditModal
           task={editingTask}
+          goals={goals}
           onClose={() => setEditingTask(null)}
           onSave={handleSaveTask}
         />
@@ -386,7 +598,7 @@ export default function DashboardPage() {
               Dashboard
             </h1>
             <p className="text-xs text-zinc-500 mt-1">
-              {new Date(summary.today).toLocaleDateString(undefined, {
+              {new Date(`${summary.today}T12:00:00`).toLocaleDateString(undefined, {
                 weekday: "long",
                 year: "numeric",
                 month: "long",
@@ -436,19 +648,47 @@ export default function DashboardPage() {
             />
           </section>
 
-          {/* ── B. Today's Focus Tasks ── */}
-          <section className="bg-zinc-900 border border-zinc-800 rounded-2xl p-6 space-y-4">
-            <h2 className="text-lg font-bold flex items-center gap-2">
-              <span>🎯</span> Today&apos;s Focus Tasks
-            </h2>
+          {/* ── B. Tasks (Focus + Standalone Task Creation) ── */}
+          <section className="bg-zinc-900 border border-zinc-800 rounded-2xl p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <h2 className="text-lg font-bold flex items-center gap-2">
+                <span>🎯</span>
+                <span>{taskTab === "focus" ? "Today's Focus Tasks" : "All Tasks"}</span>
+              </h2>
 
-            {tasks.items.length === 0 ? (
-              <p className="text-sm text-zinc-500 text-center py-8">
-                No tasks due today. Enjoy your day! 🎉
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => setTaskTab("focus")}
+                  className={`px-3 py-1 rounded-lg text-xs font-semibold transition ${
+                    taskTab === "focus"
+                      ? "bg-indigo-600 text-white"
+                      : "bg-zinc-800 text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  Today &amp; Overdue ({tasks.items.length})
+                </button>
+                <button
+                  onClick={() => setTaskTab("all")}
+                  className={`px-3 py-1 rounded-lg text-xs font-semibold transition ${
+                    taskTab === "all"
+                      ? "bg-indigo-600 text-white"
+                      : "bg-zinc-800 text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  All Tasks ({allTaskItems.length})
+                </button>
+              </div>
+            </div>
+
+            {visibleTasks.length === 0 ? (
+              <p className="text-sm text-zinc-500 text-center py-6">
+                {taskTab === "focus"
+                  ? "No tasks due today. Switch to All Tasks or add a standalone task below!"
+                  : "No tasks yet. Create your first task below!"}
               </p>
             ) : (
               <div className="space-y-2">
-                {tasks.items.map((task) => (
+                {visibleTasks.map((task) => (
                   <div
                     key={task.id}
                     className={`flex items-start gap-3 p-3.5 rounded-xl border transition ${
@@ -480,6 +720,15 @@ export default function DashboardPage() {
                       </p>
                       <div className="flex flex-wrap items-center gap-2 mt-1.5">
                         <PriorityPill level={task.priority_level} />
+                        {task.goal_title ? (
+                          <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-indigo-950/70 border border-indigo-800/80 text-indigo-300">
+                            🎯 {task.goal_title}
+                          </span>
+                        ) : (
+                          <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-zinc-800 border border-zinc-700 text-zinc-400">
+                            Standalone
+                          </span>
+                        )}
                         {task.is_overdue && !task.is_completed && (
                           <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full border bg-red-950/80 border-red-700 text-red-300 uppercase tracking-wide">
                             Overdue
@@ -487,24 +736,95 @@ export default function DashboardPage() {
                         )}
                         {task.due_date && (
                           <span className="text-[10px] text-zinc-500">
-                            📅 {new Date(task.due_date).toLocaleDateString(undefined, { month: "short", day: "numeric" })}
+                            📅 {formatShortLocalDateTime(task.due_date)}
                           </span>
                         )}
                       </div>
                     </div>
 
-                    {/* Edit button */}
-                    <button
-                      onClick={() => setEditingTask(task)}
-                      className="text-zinc-500 hover:text-indigo-400 p-1 transition flex-shrink-0"
-                      title="Edit task"
-                    >
-                      ✏️
-                    </button>
+                    {/* Actions */}
+                    <div className="flex items-center gap-1 flex-shrink-0">
+                      <button
+                        onClick={() => setEditingTask(task)}
+                        className="text-zinc-500 hover:text-indigo-400 p-1 transition"
+                        title="Edit task"
+                      >
+                        ✏️
+                      </button>
+                      <button
+                        onClick={() => handleDeleteTask(task.id)}
+                        className="text-zinc-500 hover:text-red-400 text-sm p-1 transition"
+                        title="Delete task"
+                      >
+                        ✕
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
             )}
+
+            {/* Create Standalone / Goal Task Form (matches Habits pattern) */}
+            <details className="group">
+              <summary className="cursor-pointer text-sm text-indigo-400 hover:text-indigo-300 font-medium list-none flex items-center gap-1 select-none">
+                <span className="group-open:rotate-90 transition-transform inline-block">▶</span>
+                Add New Task
+              </summary>
+              <form onSubmit={handleCreateTask} className="mt-3 space-y-3">
+                <input
+                  type="text"
+                  required
+                  placeholder="Task title (e.g. Review weekly sprint, Buy groceries)…"
+                  value={taskTitle}
+                  onChange={(e) => setTaskTitle(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-zinc-800 border border-zinc-700 text-sm placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+                <input
+                  type="text"
+                  placeholder="Optional description…"
+                  value={taskDescription}
+                  onChange={(e) => setTaskDescription(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-zinc-800 border border-zinc-700 text-sm placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <input
+                    type="datetime-local"
+                    value={taskDueDate}
+                    onChange={(e) => setTaskDueDate(e.target.value)}
+                    aria-label="Due Date & Time"
+                    className="px-3 py-2 rounded-lg bg-zinc-800 border border-zinc-700 text-sm text-zinc-300 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                  <select
+                    value={taskPriority}
+                    onChange={(e) => setTaskPriority(e.target.value)}
+                    className="px-3 py-2 rounded-lg bg-zinc-800 border border-zinc-700 text-sm text-zinc-300 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  >
+                    <option value="high">High Priority</option>
+                    <option value="medium">Medium Priority</option>
+                    <option value="low">Low Priority</option>
+                  </select>
+                  <select
+                    value={taskGoalId}
+                    onChange={(e) => setTaskGoalId(e.target.value)}
+                    className="px-3 py-2 rounded-lg bg-zinc-800 border border-zinc-700 text-sm text-zinc-300 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  >
+                    <option value="">Standalone (No Goal)</option>
+                    {goals.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        Goal: {g.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <button
+                  type="submit"
+                  disabled={creatingTask}
+                  className="w-full py-2.5 px-4 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-sm font-semibold transition disabled:opacity-50"
+                >
+                  {creatingTask ? "Creating…" : "+ Add Task"}
+                </button>
+              </form>
+            </details>
           </section>
 
           {/* ── C. Habits Tracker ── */}
