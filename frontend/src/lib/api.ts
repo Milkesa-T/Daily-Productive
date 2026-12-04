@@ -316,6 +316,7 @@ export interface DashboardTaskItem {
   goal_id?: number | null;
   goal_title?: string | null;
   category_id?: number | null;
+  reminder_id?: string | null;
 }
 
 export interface DashboardHabitItem {

@@ -365,6 +365,9 @@ export default function DashboardPage() {
   ) => {
     await updateTask(id, data);
     await loadDashboard(true);
+    if (data.due_date) {
+      setTimeout(() => loadDashboard(true), 1800);
+    }
   };
 
   const handleDeleteTask = async (id: number) => {
@@ -406,8 +409,11 @@ export default function DashboardPage() {
       setTaskPriority("medium");
       setTaskGoalId("");
       await loadDashboard(true);
-      // If created without a due date, switch to All Tasks so user sees it right away
-      if (!utcDue) {
+      // If created with a due date, refresh silently after webhook callback writes reminder_id
+      if (utcDue) {
+        setTimeout(() => loadDashboard(true), 1800);
+      } else {
+        // If created without a due date, switch to All Tasks so user sees it right away
         setTaskTab("all");
       }
     } catch {
@@ -737,6 +743,15 @@ export default function DashboardPage() {
                         {task.due_date && (
                           <span className="text-[10px] text-zinc-500">
                             📅 {formatShortLocalDateTime(task.due_date)}
+                          </span>
+                        )}
+                        {task.reminder_id && (
+                          <span
+                            className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-950/80 border border-emerald-700 text-emerald-300 flex items-center gap-1"
+                            title={`Synced to Google Calendar (Event ID: ${task.reminder_id})`}
+                          >
+                            <span>📅</span>
+                            <span>GCal Synced</span>
                           </span>
                         )}
                       </div>

@@ -235,6 +235,20 @@ export default function RemindersPage() {
   // Modal state
   const [modalOpen, setModalOpen] = useState(false);
   const [editingReminder, setEditingReminder] = useState<ReminderItem | null>(null);
+  const [notifPerm, setNotifPerm] = useState<string>("granted");
+
+  useEffect(() => {
+    if (typeof window !== "undefined" && "Notification" in window) {
+      setNotifPerm(Notification.permission);
+    }
+  }, []);
+
+  const requestNotifPermission = async () => {
+    if (typeof window !== "undefined" && "Notification" in window) {
+      const perm = await Notification.requestPermission();
+      setNotifPerm(perm);
+    }
+  };
 
   const loadReminders = useCallback(async (silent = false) => {
     try {
@@ -271,6 +285,7 @@ export default function RemindersPage() {
     setReminders((prev) =>
       [...prev, created].sort((a, b) => a.due_time.localeCompare(b.due_time))
     );
+    window.dispatchEvent(new Event("reminders:updated"));
     // Silently refresh after webhook callback has a chance to write gcal_event_id
     setTimeout(() => {
       loadReminders(true);
@@ -285,6 +300,7 @@ export default function RemindersPage() {
         .map((r) => (r.id === updated.id ? updated : r))
         .sort((a, b) => a.due_time.localeCompare(b.due_time))
     );
+    window.dispatchEvent(new Event("reminders:updated"));
   };
 
   const handleToggleActive = async (reminder: ReminderItem) => {
@@ -295,6 +311,7 @@ export default function RemindersPage() {
     try {
       const updated = await updateReminder(reminder.id, { is_active: nextActive });
       setReminders((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+      window.dispatchEvent(new Event("reminders:updated"));
     } catch (err: any) {
       setReminders((prev) =>
         prev.map((r) => (r.id === reminder.id ? { ...r, is_active: reminder.is_active } : r))
@@ -309,6 +326,7 @@ export default function RemindersPage() {
     setReminders((prev) => prev.filter((r) => r.id !== id));
     try {
       await deleteReminder(id);
+      window.dispatchEvent(new Event("reminders:updated"));
     } catch (err: any) {
       setReminders(snapshot);
       alert(err.message || "Failed to delete reminder");
@@ -354,16 +372,27 @@ export default function RemindersPage() {
               </p>
             </div>
 
-            <button
-              onClick={() => {
-                setEditingReminder(null);
-                setModalOpen(true);
-              }}
-              className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white transition duration-150 shadow-lg shadow-indigo-600/25 flex items-center justify-center gap-2"
-            >
-              <span className="text-base leading-none">+</span>
-              <span>New Reminder</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
+              {notifPerm === "default" && (
+                <button
+                  onClick={requestNotifPermission}
+                  className="px-4 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs font-semibold text-zinc-200 transition flex items-center gap-1.5"
+                >
+                  <span>🔔</span>
+                  <span>Enable Screen Alerts</span>
+                </button>
+              )}
+              <button
+                onClick={() => {
+                  setEditingReminder(null);
+                  setModalOpen(true);
+                }}
+                className="flex-1 sm:flex-initial px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white transition duration-150 shadow-lg shadow-indigo-600/25 flex items-center justify-center gap-2"
+              >
+                <span className="text-base leading-none">+</span>
+                <span>New Reminder</span>
+              </button>
+            </div>
           </div>
 
           {/* ── Summary Metrics ── */}
