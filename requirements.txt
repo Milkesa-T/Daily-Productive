@@ -1,4 +1,5 @@
 fastapi
+python-multipart
 uvicorn[standard]
 pydantic
 pydantic-settings
@@ -11,4 +12,3 @@ pytest
 httpx
 pgvector
 google-genai
-
