@@ -1,10 +1,40 @@
+import hashlib
 import math
+import os
+import re
 from typing import List
 from google import genai
 from app.core.config import settings
 
 # Initialize Gemini Client
 _client = None
+
+
+def _is_mock_ai() -> bool:
+    return os.getenv("CI_MOCK_AI", "").lower() == "true" or not settings.gemini_api_key
+
+
+_STOPWORDS = {
+    "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "has", "he",
+    "i", "in", "is", "it", "its", "my", "of", "on", "or", "that", "the", "this",
+    "to", "was", "were", "what", "which", "with", "you", "your",
+}
+
+
+def _deterministic_embedding(text: str, dimensions: int = 768) -> List[float]:
+    """Deterministic 768-dim token-hashed unit vector for offline/CI test runs."""
+    vec = [0.0] * dimensions
+    raw_tokens = re.findall(r"[a-z0-9]+", text.lower())
+    tokens = [t[:4] if len(t) > 4 else t for t in raw_tokens if t not in _STOPWORDS]
+    if not tokens:
+        tokens = raw_tokens or ["empty"]
+    for tok in tokens:
+        digest = hashlib.sha256(tok.encode("utf-8")).digest()
+        idx = int.from_bytes(digest[:4], "big") % dimensions
+        sign = 1.0 if (digest[4] & 1) == 0 else -1.0
+        vec[idx] += sign
+    norm = math.sqrt(sum(v * v for v in vec)) or 1.0
+    return [v / norm for v in vec]
 
 def get_gemini_client() -> genai.Client:
     global _client
@@ -61,7 +91,11 @@ def get_embedding(text: str, dimensions: int = 768) -> List[float]:
     """
     Calls Gemini API to generate a dense vector embedding.
     Standardized to 768 dimensions for pgvector compatibility.
+    Falls back to deterministic local embeddings when CI_MOCK_AI=true or no API key is set.
     """
+    if _is_mock_ai():
+        return _deterministic_embedding(text, dimensions=dimensions)
+
     client = get_gemini_client()
     response = client.models.embed_content(
         model="gemini-embedding-001",

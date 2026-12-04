@@ -1,6 +1,6 @@
 from typing import Dict, Any, List, Optional
 from sqlalchemy.orm import Session
-from app.services.embedding import get_gemini_client
+from app.services.embedding import get_gemini_client, _is_mock_ai
 from app.services.search import search_journal_entries
 
 SYSTEM_PROMPT = """You are an intelligent personal productivity assistant for the Daily-Productive platform.
@@ -81,20 +81,26 @@ User Question: {clean_question}
 
 Answer:"""
 
-    # Step 3: GENERATION (Calling Gemini)
-    client = get_gemini_client()
-    response = client.models.generate_content(
-        model=model_name,
-        contents=prompt,
-        config={
-            "system_instruction": SYSTEM_PROMPT,
-            "temperature": 0.2,  # Low temperature = more factual, less creative
-        }
-    )
+    # Step 3: GENERATION (Calling Gemini, or deterministic grounded fallback in CI)
+    if _is_mock_ai():
+        top = retrieved_chunks[0]
+        title = top.get("title") or "Untitled"
+        answer_text = f"According to your '{title}' entry: {top.get('content', '').strip()}"
+    else:
+        client = get_gemini_client()
+        response = client.models.generate_content(
+            model=model_name,
+            contents=prompt,
+            config={
+                "system_instruction": SYSTEM_PROMPT,
+                "temperature": 0.2,  # Low temperature = more factual, less creative
+            }
+        )
+        answer_text = response.text.strip()
 
     return {
         "question": clean_question,
-        "answer": response.text.strip(),
+        "answer": answer_text,
         "sources": [
             {
                 "id": c["id"],
