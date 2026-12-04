@@ -1,11 +1,11 @@
-from typing import List
+from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.webhook import trigger_n8n_webhook
 from app.models.models import Task, User
-from app.routers.auth import get_current_user
+from app.routers.auth import get_current_user, get_optional_current_user
 from app.schemas.schema import TaskCreate, TaskResponse, TaskUpdate, _serialize_utc_iso
 
 router = APIRouter(prefix="/tasks", tags=["Tasks"])
@@ -23,12 +23,14 @@ def create_task(
     db.commit()
     db.refresh(new_task)
     if new_task.due_date:
+        due_iso = _serialize_utc_iso(new_task.due_date)
         payload = {
             "event": "task_created",
             "task_id": new_task.id,
             "title": new_task.title,
-            "description": new_task.description,
-            "due_date": _serialize_utc_iso(new_task.due_date),
+            "description": new_task.description or "",
+            "due_date": due_iso,
+            "due_time": due_iso,
             "priority_level": new_task.priority_level,
         }
         background_tasks.add_task(trigger_n8n_webhook, payload)
@@ -61,41 +63,68 @@ def update_task(
     task_in: TaskUpdate,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: Optional[User] = Depends(get_optional_current_user),
 ):
-    db_task = db.query(Task).filter(Task.id == task_id, Task.user_id == current_user.id).first()
+    update_data = task_in.model_dump(exclude_unset=True)
+
+    if current_user:
+        db_task = db.query(Task).filter(Task.id == task_id, Task.user_id == current_user.id).first()
+    else:
+        # Service / webhook callback (e.g. n8n saving Google Calendar event ID back as reminder_id)
+        if list(update_data.keys()) == ["reminder_id"]:
+            db_task = db.query(Task).filter(Task.id == task_id).first()
+        else:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
+
     if not db_task:
         raise HTTPException(status_code=404, detail=f"Task with ID {task_id} not found")
 
     had_reminder = bool(db_task.reminder_id)
+    old_reminder_id = db_task.reminder_id
     old_due = db_task.due_date
 
-    update_data = task_in.model_dump(exclude_unset=True)
     for key, value in update_data.items():
         setattr(db_task, key, value)
+
+    # If user cleared due_date on a synced task, remove calendar link and delete event
+    cleared_due = had_reminder and ("due_date" in update_data) and (db_task.due_date is None)
+    if cleared_due:
+        db_task.reminder_id = None
 
     db.commit()
     db.refresh(db_task)
 
-    # If task did not have calendar event but now has a due_date added
-    if not had_reminder and db_task.due_date and (old_due is None):
+    if cleared_due:
+        payload = {
+            "event": "task_deleted",
+            "task_id": db_task.id,
+            "gcal_event_id": old_reminder_id,
+            "reminder_id": old_reminder_id,
+        }
+        background_tasks.add_task(trigger_n8n_webhook, payload)
+    elif not had_reminder and db_task.due_date and (old_due is None):
+        due_iso = _serialize_utc_iso(db_task.due_date)
         payload = {
             "event": "task_created",
             "task_id": db_task.id,
             "title": db_task.title,
-            "description": db_task.description,
-            "due_date": _serialize_utc_iso(db_task.due_date),
+            "description": db_task.description or "",
+            "due_date": due_iso,
+            "due_time": due_iso,
             "priority_level": db_task.priority_level,
         }
         background_tasks.add_task(trigger_n8n_webhook, payload)
     elif db_task.reminder_id and any(f in update_data for f in ["title", "description", "due_date"]):
+        due_iso = _serialize_utc_iso(db_task.due_date) if db_task.due_date else None
         payload = {
             "event": "task_updated",
             "task_id": db_task.id,
+            "gcal_event_id": db_task.reminder_id,
             "reminder_id": db_task.reminder_id,
             "title": db_task.title,
-            "description": db_task.description,
-            "due_date": _serialize_utc_iso(db_task.due_date) if db_task.due_date else None,
+            "description": db_task.description or "",
+            "due_date": due_iso,
+            "due_time": due_iso,
             "priority_level": db_task.priority_level,
         }
         background_tasks.add_task(trigger_n8n_webhook, payload)
@@ -117,6 +146,7 @@ def delete_task(
         payload = {
             "event": "task_deleted",
             "task_id": db_task.id,
+            "gcal_event_id": db_task.reminder_id,
             "reminder_id": db_task.reminder_id,
         }
         background_tasks.add_task(trigger_n8n_webhook, payload)

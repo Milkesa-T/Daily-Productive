@@ -77,7 +77,7 @@
             "overrides": [
               {
                 "method": "popup",
-                "minutes": 15
+                "minutes": 0
               }
             ]
           }
@@ -116,7 +116,7 @@
           "value": "primary",
           "mode": "list"
         },
-        "eventId": "={{ $json.body.reminder_id || $json.body.gcal_event_id }}",
+        "eventId": "={{ $json.body.gcal_event_id || $json.body.reminder_id }}",
         "updateFields": {
           "summary": "={{ $json.body.title }}",
           "description": "={{ $json.body.description || '' }}",

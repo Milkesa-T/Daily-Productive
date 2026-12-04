@@ -103,7 +103,7 @@ def update_reminder(
     db.commit()
     db.refresh(reminder)
 
-    if any(k in update_data for k in ["title", "description", "due_time", "recurrence", "is_active"]):
+    if reminder.gcal_event_id and any(k in update_data for k in ["title", "description", "due_time", "recurrence", "is_active"]):
         due_iso = reminder.due_time.isoformat()
         if not due_iso.endswith("Z"):
             due_iso += "Z"

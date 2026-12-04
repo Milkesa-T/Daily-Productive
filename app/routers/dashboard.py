@@ -69,6 +69,7 @@ def get_dashboard_summary(
             "goal_id": t.goal_id,
             "goal_title": goal_title_map.get(t.goal_id) if t.goal_id else None,
             "category_id": t.category_id,
+            "reminder_id": t.reminder_id,
         }
 
     # Focus tasks (today's tasks + overdue tasks)
