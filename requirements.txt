@@ -8,6 +8,7 @@ psycopg2-binary
 alembic
 bcrypt
 pyjwt
+python-multipart
 pytest
 httpx
 pgvector
